@@ -1,0 +1,162 @@
+"""Streamlit UI for the Mini Ticket Tracker.
+
+Run the FastAPI backend first (`uvicorn app.main:app --reload`) and then start this
+UI with `streamlit run ui/streamlit_app.py`. Every action here talks to the backend
+over HTTP, so the UI never touches SQLite directly.
+"""
+
+import os
+from datetime import datetime
+
+import httpx  # HTTP client library used to call FastAPI endpoints
+import streamlit as st
+from dotenv import load_dotenv
+
+# Load `.env` variables (like API_URL) before calling `os.getenv(...)`.
+load_dotenv()
+
+API_URL = os.getenv("API_URL", "http://127.0.0.1:8000")
+TIMEOUT = 5.0
+STATUS_OPTIONS = ["open", "in_progress", "done"]
+PRIORITY_OPTIONS = ["low", "medium", "high"]
+
+
+def format_created_at(value: str) -> str:
+    """Convert the stored UTC ISO timestamp into a readable local date/time."""
+    try:
+        return datetime.fromisoformat(value).astimezone().strftime("%d %b %Y, %H:%M")
+    except (TypeError, ValueError):
+        return value
+
+
+def humanize(value: str) -> str:
+    """Turn `in_progress` into `in progress` for display."""
+    return value.replace("_", " ")
+
+
+def error_message(resp: httpx.Response) -> str:
+    """Extract a readable message from a FastAPI error response."""
+    try:
+        detail = resp.json().get("detail")
+    except ValueError:
+        return resp.text
+    if isinstance(detail, list):
+        return "; ".join(str(item.get("msg", item)) for item in detail)
+    return str(detail or resp.text)
+
+
+def fetch_tickets(status: str | None, priority: str | None) -> list[dict]:
+    """GET /tickets with optional filters."""
+    params = {}
+    if status:
+        params["status"] = status
+    if priority:
+        params["priority"] = priority
+    resp = httpx.get(f"{API_URL}/tickets", params=params, timeout=TIMEOUT)
+    resp.raise_for_status()
+    return resp.json()
+
+
+def flash(message: str, kind: str = "success") -> None:
+    """Queue a message so it survives the `st.rerun()` that follows a write."""
+    st.session_state["flash"] = (kind, message)
+
+
+st.set_page_config(page_title="Mini Ticket Tracker", layout="centered")
+st.title("Mini Ticket Tracker")
+st.caption(f"Connected to {API_URL}")
+
+if "flash" in st.session_state:
+    flash_kind, flash_message = st.session_state.pop("flash")
+    getattr(st, flash_kind)(flash_message)
+
+# 1. Sidebar filters (stretch goal: filter by priority/status)
+with st.sidebar:
+    st.header("Filters")
+    status_choice = st.selectbox("Status", ["all", *STATUS_OPTIONS], format_func=humanize)
+    priority_choice = st.selectbox("Priority", ["all", *PRIORITY_OPTIONS])
+    if st.button("Refresh", use_container_width=True):
+        st.rerun()
+
+status_filter = None if status_choice == "all" else status_choice
+priority_filter = None if priority_choice == "all" else priority_choice
+
+# 2. Form to create a new ticket via POST /tickets
+with st.form("create_ticket"):
+    st.subheader("New Ticket")
+    title = st.text_input("Title", placeholder="Add PATCH endpoint for ticket status")
+    description = st.text_area("Description", placeholder="Optional context")
+    priority = st.selectbox("Priority", options=PRIORITY_OPTIONS, index=1)
+    submitted = st.form_submit_button("Create Ticket")
+
+    if submitted:
+        if not title.strip():
+            st.error("Title is required.")
+        else:
+            try:
+                resp = httpx.post(
+                    f"{API_URL}/tickets",
+                    json={"title": title, "description": description, "priority": priority},
+                    timeout=TIMEOUT,
+                )
+                if resp.status_code == 201:
+                    flash(f"Ticket #{resp.json()['id']} created.")
+                    st.rerun()
+                else:
+                    st.error(f"Error ({resp.status_code}): {error_message(resp)}")
+            except httpx.HTTPError as exc:
+                st.error(f"API request failed: {exc}")
+
+# 3. Fetch and display all tickets via GET /tickets
+st.subheader("All Tickets")
+try:
+    tickets = fetch_tickets(status_filter, priority_filter)
+except httpx.HTTPError as exc:
+    st.warning(f"Could not load tickets from {API_URL}: {exc}")
+    st.info("Start the backend with: uvicorn app.main:app --reload")
+    tickets = []
+
+if not tickets:
+    st.info("No tickets yet.")
+else:
+    for ticket in tickets:
+        with st.container(border=True):
+            info_col, action_col = st.columns([3, 2])
+
+            with info_col:
+                st.markdown(f"**#{ticket['id']} · {ticket['title']}**")
+                st.caption(
+                    f"Priority: **{ticket['priority']}** · "
+                    f"Status: **{humanize(ticket['status'])}** · "
+                    f"Created {format_created_at(ticket['created_at'])}"
+                )
+                if ticket["description"]:
+                    st.write(ticket["description"])
+
+            # 4. Status update control -> PATCH /tickets/{id}
+            with action_col:
+                new_status = st.selectbox(
+                    "Status",
+                    options=STATUS_OPTIONS,
+                    index=STATUS_OPTIONS.index(ticket["status"]),
+                    key=f"status_{ticket['id']}",
+                    format_func=humanize,
+                    label_visibility="collapsed",
+                )
+                if st.button("Update status", key=f"update_{ticket['id']}"):
+                    if new_status == ticket["status"]:
+                        st.info("Status is already up to date.")
+                    else:
+                        try:
+                            resp = httpx.patch(
+                                f"{API_URL}/tickets/{ticket['id']}",
+                                json={"status": new_status},
+                                timeout=TIMEOUT,
+                            )
+                            if resp.status_code == 200:
+                                flash(f"Ticket #{ticket['id']} is now {humanize(new_status)}.")
+                                st.rerun()
+                            else:
+                                st.error(f"Error ({resp.status_code}): {error_message(resp)}")
+                        except httpx.HTTPError as exc:
+                            st.error(f"API request failed: {exc}")
