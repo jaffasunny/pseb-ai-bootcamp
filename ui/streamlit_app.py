@@ -82,11 +82,36 @@ status_filter = None if status_choice == "all" else status_choice
 priority_filter = None if priority_choice == "all" else priority_choice
 
 # 2. Form to create a new ticket via POST /tickets
+# After a successful POST we rotate the form's widget keys on the next run.
+# Creating fresh widgets is the cleanest way to reset them: Streamlit forbids
+# mutating a widget's session state once it has been instantiated, and this also
+# avoids the "default value + Session State API" warning.
+if st.session_state.pop("clear_ticket_form", False):
+    previous_version = st.session_state.get("form_version", 0)
+    st.session_state["form_version"] = previous_version + 1
+    for field in ("new_title", "new_description", "new_priority"):
+        st.session_state.pop(f"{field}_{previous_version}", None)
+
+form_version = st.session_state.get("form_version", 0)
+
 with st.form("create_ticket"):
     st.subheader("New Ticket")
-    title = st.text_input("Title", placeholder="Add PATCH endpoint for ticket status")
-    description = st.text_area("Description", placeholder="Optional context")
-    priority = st.selectbox("Priority", options=PRIORITY_OPTIONS, index=1)
+    title = st.text_input(
+        "Title",
+        placeholder="Add PATCH endpoint for ticket status",
+        key=f"new_title_{form_version}",
+    )
+    description = st.text_area(
+        "Description",
+        placeholder="Optional context",
+        key=f"new_description_{form_version}",
+    )
+    priority = st.selectbox(
+        "Priority",
+        options=PRIORITY_OPTIONS,
+        index=1,
+        key=f"new_priority_{form_version}",
+    )
     submitted = st.form_submit_button("Create Ticket")
 
     if submitted:
@@ -100,6 +125,8 @@ with st.form("create_ticket"):
                     timeout=TIMEOUT,
                 )
                 if resp.status_code == 201:
+                    # Clear the form only on success; bad input stays visible for editing.
+                    st.session_state["clear_ticket_form"] = True
                     flash(f"Ticket #{resp.json()['id']} created.")
                     st.rerun()
                 else:

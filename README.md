@@ -96,7 +96,8 @@ streamlit run ui/streamlit_app.py
 Open <http://localhost:8501>. Use the form to create tickets, the sidebar filters
 to narrow the list, and each ticket's **Update status** control to move it from
 `open` to `in_progress` to `done`. The **Delete ticket** popover removes a ticket
-after an explicit confirmation.
+after an explicit confirmation. After a ticket is created, the form clears and
+resets to the default priority; if creation fails, your input is kept for editing.
 
 ## Run the Tests
 
