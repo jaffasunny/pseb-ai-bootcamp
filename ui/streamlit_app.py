@@ -77,10 +77,23 @@ TICKET_WIDGET_FIELDS = (
 )
 
 
+def ticket_widget_key(field: str, ticket_id: int) -> str:
+    """Build a versioned widget key for a ticket control.
+
+    Rotating the version after a successful write gives Streamlit brand-new
+    widgets, discarding any unsaved selections in the browser. Popping session
+    state alone is not enough because the frontend can send the old value back.
+    """
+    version = st.session_state.get(f"controls_version_{ticket_id}", 0)
+    return f"{field}_{ticket_id}_{version}"
+
+
 def reset_ticket_widgets(ticket_id: int) -> None:
-    """Clear cached control values so they re-read the ticket's saved fields."""
+    """Bump the ticket's control version and drop the old widget keys."""
+    old_version = st.session_state.get(f"controls_version_{ticket_id}", 0)
+    st.session_state[f"controls_version_{ticket_id}"] = old_version + 1
     for field in TICKET_WIDGET_FIELDS:
-        st.session_state.pop(f"{field}_{ticket_id}", None)
+        st.session_state.pop(f"{field}_{ticket_id}_{old_version}", None)
 
 
 st.set_page_config(page_title="Mini Ticket Tracker", layout="centered")
@@ -224,7 +237,7 @@ else:
                     "Status",
                     options=STATUS_OPTIONS,
                     index=STATUS_OPTIONS.index(ticket["status"]),
-                    key=f"status_{ticket_id}",
+                    key=ticket_widget_key("status", ticket_id),
                     format_func=humanize,
                 )
                 # Only show the action when the dropdown no longer matches the
@@ -251,7 +264,7 @@ else:
                     "Priority",
                     options=PRIORITY_OPTIONS,
                     index=PRIORITY_OPTIONS.index(ticket["priority"]),
-                    key=f"priority_{ticket_id}",
+                    key=ticket_widget_key("priority", ticket_id),
                 )
                 if new_priority != ticket["priority"]:
                     if st.button("Update priority", key=f"update_priority_{ticket_id}"):
@@ -304,12 +317,12 @@ else:
                     edit_title = st.text_input(
                         "Title",
                         value=ticket["title"],
-                        key=f"edit_title_{ticket_id}",
+                        key=ticket_widget_key("edit_title", ticket_id),
                     )
                     edit_description = st.text_area(
                         "Description",
                         value=ticket["description"],
-                        key=f"edit_description_{ticket_id}",
+                        key=ticket_widget_key("edit_description", ticket_id),
                     )
                     edit_priority_col, edit_status_col = st.columns(2)
                     with edit_priority_col:
@@ -317,14 +330,14 @@ else:
                             "Priority",
                             options=PRIORITY_OPTIONS,
                             index=PRIORITY_OPTIONS.index(ticket["priority"]),
-                            key=f"edit_priority_{ticket_id}",
+                            key=ticket_widget_key("edit_priority", ticket_id),
                         )
                     with edit_status_col:
                         edit_status = st.selectbox(
                             "Status",
                             options=STATUS_OPTIONS,
                             index=STATUS_OPTIONS.index(ticket["status"]),
-                            key=f"edit_status_{ticket_id}",
+                            key=ticket_widget_key("edit_status", ticket_id),
                             format_func=humanize,
                         )
                     save_changes = st.form_submit_button("Save changes")
