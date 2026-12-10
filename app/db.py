@@ -101,26 +101,34 @@ def get_ticket(db_path: Path, ticket_id: int) -> dict[str, Any] | None:
 def update_ticket(
     db_path: Path,
     ticket_id: int,
+    title: str | None = None,
+    description: str | None = None,
     status: str | None = None,
     priority: str | None = None,
 ) -> dict[str, Any] | None:
-    """Update status and/or priority for a ticket in SQLite.
+    """Update any fields of a ticket in SQLite.
 
     Fields passed as ``None`` keep their current value, which lets callers PATCH a
-    single field without sending the others. Returns the updated row as a dict, or
+    single field or the whole ticket. Returns the updated row as a dict, or
     ``None`` when the ticket ID does not exist.
     """
     existing = get_ticket(db_path, ticket_id)
     if existing is None:
         return None
 
+    new_title = title if title is not None else existing["title"]
+    new_description = description if description is not None else existing["description"]
     new_status = status if status is not None else existing["status"]
     new_priority = priority if priority is not None else existing["priority"]
 
     with _connect(db_path) as conn:
         conn.execute(
-            "UPDATE tickets SET status = ?, priority = ? WHERE id = ?",
-            (new_status, new_priority, ticket_id),
+            """
+            UPDATE tickets
+            SET title = ?, description = ?, status = ?, priority = ?
+            WHERE id = ?
+            """,
+            (new_title, new_description, new_status, new_priority, ticket_id),
         )
         conn.commit()
         row = conn.execute("SELECT * FROM tickets WHERE id = ?", (ticket_id,)).fetchone()

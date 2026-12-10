@@ -68,6 +68,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         updated = db.update_ticket(
             application.state.db_path,
             ticket_id,
+            title=payload.title,
+            description=payload.description,
             status=payload.status,
             priority=payload.priority,
         )

@@ -26,10 +26,26 @@ class TicketCreate(BaseModel):
 
 
 class TicketUpdate(BaseModel):
-    """Input payload for updating a ticket's status or priority."""
+    """Input payload for updating a ticket.
 
+    Every field is optional, so callers can PATCH one field or the whole ticket.
+    """
+
+    title: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=500)
     status: Status | None = None
     priority: Priority | None = None
+
+    @field_validator("title")
+    @classmethod
+    def title_must_not_be_blank(cls, value: str | None) -> str | None:
+        """Reject blank titles when a new title is supplied."""
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Title cannot be blank.")
+        return cleaned
 
 
 class TicketOut(BaseModel):

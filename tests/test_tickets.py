@@ -72,6 +72,46 @@ def test_update_ticket_priority_only_keeps_status(tmp_path: Path) -> None:
     assert updated["status"] == "open"
 
 
+def test_update_whole_ticket(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    created = client.post(
+        "/tickets",
+        json={"title": "Original", "description": "Old text", "priority": "medium"},
+    ).json()
+
+    resp = client.patch(
+        f"/tickets/{created['id']}",
+        json={
+            "title": "Renamed ticket",
+            "description": "New text",
+            "status": "in_progress",
+            "priority": "high",
+        },
+    )
+    assert resp.status_code == 200
+    updated = resp.json()
+    assert updated["title"] == "Renamed ticket"
+    assert updated["description"] == "New text"
+    assert updated["status"] == "in_progress"
+    assert updated["priority"] == "high"
+
+    # The full update is persisted, not just reflected in the response.
+    listed = client.get("/tickets").json()[0]
+    assert listed["title"] == "Renamed ticket"
+    assert listed["description"] == "New text"
+    assert listed["status"] == "in_progress"
+    assert listed["priority"] == "high"
+
+
+def test_update_ticket_blank_title(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    created = client.post("/tickets", json={"title": "Keep my title"}).json()
+
+    resp = client.patch(f"/tickets/{created['id']}", json={"title": "   "})
+    assert resp.status_code == 422
+    assert client.get("/tickets").json()[0]["title"] == "Keep my title"
+
+
 def test_create_ticket_invalid_priority(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     resp = client.post("/tickets", json={"title": "Bad priority", "priority": "critical"})
