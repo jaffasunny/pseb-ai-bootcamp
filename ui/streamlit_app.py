@@ -170,10 +170,10 @@ else:
                     format_func=humanize,
                     label_visibility="collapsed",
                 )
-                if st.button("Update status", key=f"update_{ticket['id']}"):
-                    if new_status == ticket["status"]:
-                        st.info("Status is already up to date.")
-                    else:
+                # Only show the action when the dropdown no longer matches the
+                # saved status, so there is never a no-op update button.
+                if new_status != ticket["status"]:
+                    if st.button("Update status", key=f"update_{ticket['id']}"):
                         try:
                             resp = httpx.patch(
                                 f"{API_URL}/tickets/{ticket['id']}",
