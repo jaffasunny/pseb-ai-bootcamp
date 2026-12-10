@@ -105,7 +105,8 @@ differs from the saved value. Expand **Edit ticket details** to change the title
 description, priority, and status together with **Save changes**. The **Delete
 ticket** popover removes a ticket after an explicit confirmation. After a ticket
 is created, the form clears and resets to the default priority; if creation fails,
-your input is kept for editing.
+your input is kept for editing. Saving the edit form shows an inline success or
+failure message next to that ticket.
 
 ## Run the Tests
 

@@ -62,6 +62,11 @@ def flash(message: str, kind: str = "success") -> None:
     st.session_state["flash"] = (kind, message)
 
 
+def set_ticket_feedback(ticket_id: int, kind: str, message: str) -> None:
+    """Queue inline feedback for one ticket so it survives `st.rerun()`."""
+    st.session_state[f"ticket_feedback_{ticket_id}"] = (kind, message)
+
+
 TICKET_WIDGET_FIELDS = (
     "status",
     "priority",
@@ -258,6 +263,12 @@ else:
                         except httpx.HTTPError as exc:
                             st.error(f"API request failed: {exc}")
 
+            # Show the result of the last full edit right above the editor.
+            ticket_feedback = st.session_state.pop(f"ticket_feedback_{ticket_id}", None)
+            if ticket_feedback is not None:
+                feedback_kind, feedback_message = ticket_feedback
+                getattr(st, feedback_kind)(feedback_message)
+
             # 7. Full ticket editor -> PATCH with every field.
             with st.expander("Edit ticket details"):
                 with st.form(f"edit_ticket_{ticket_id}"):
@@ -310,9 +321,16 @@ else:
                                 )
                                 if resp.status_code == 200:
                                     st.session_state[f"reset_ticket_{ticket_id}"] = True
-                                    flash(f"Ticket #{ticket_id} updated.")
+                                    set_ticket_feedback(
+                                        ticket_id,
+                                        "success",
+                                        f"Ticket #{ticket_id} updated successfully.",
+                                    )
                                     st.rerun()
                                 else:
-                                    st.error(f"Error ({resp.status_code}): {error_message(resp)}")
+                                    st.error(
+                                        f"Could not update ticket "
+                                        f"({resp.status_code}): {error_message(resp)}"
+                                    )
                             except httpx.HTTPError as exc:
-                                st.error(f"API request failed: {exc}")
+                                st.error(f"Could not update ticket: {exc}")
