@@ -84,6 +84,35 @@ def reset_ticket_widgets(ticket_id: int) -> None:
 
 
 st.set_page_config(page_title="Mini Ticket Tracker", layout="centered")
+
+# Every Streamlit status banner (success/error/info/warning) disappears three
+# seconds after it renders. It fades near the end, then collapses out of layout.
+st.markdown(
+    """
+    <style>
+    @keyframes ticket-alert-fade {
+        0%, 90% { opacity: 1; }
+        100% { opacity: 0; }
+    }
+    @keyframes ticket-alert-collapse {
+        to {
+            display: none;
+            height: 0;
+            margin: 0;
+            padding: 0;
+            border: 0;
+        }
+    }
+    div[data-testid="stAlert"] {
+        animation:
+            ticket-alert-fade 3s ease forwards,
+            ticket-alert-collapse 0s linear 3s forwards;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
 st.title("Mini Ticket Tracker")
 st.caption(f"Connected to {API_URL}")
 

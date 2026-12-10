@@ -106,7 +106,8 @@ description, priority, and status together with **Save changes**. The **Delete
 ticket** popover removes a ticket after an explicit confirmation. After a ticket
 is created, the form clears and resets to the default priority; if creation fails,
 your input is kept for editing. Saving the edit form shows an inline success or
-failure message next to that ticket.
+failure message next to that ticket. All status banners dismiss automatically
+three seconds after they appear.
 
 ## Run the Tests
 
