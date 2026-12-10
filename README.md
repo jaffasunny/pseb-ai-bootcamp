@@ -8,7 +8,8 @@ pytest suite.
 
 - Create tickets with a title, description, and priority (`low` / `medium` / `high`).
 - List tickets, optionally filtered by `status` and/or `priority`.
-- Update a ticket's status (`open` → `in_progress` → `done`) and/or priority.
+- Update a ticket's status (`open` → `in_progress` → `done`) or priority directly,
+  or edit the whole ticket (title, description, priority, and status) in one form.
 - Delete tickets.
 - Input validation via Pydantic: blank titles and invalid priorities/statuses
   return HTTP `422`.
@@ -81,6 +82,10 @@ curl -X PATCH http://127.0.0.1:8000/tickets/1 \
   -H "Content-Type: application/json" \
   -d '{"status": "in_progress"}'
 
+curl -X PATCH http://127.0.0.1:8000/tickets/1 \
+  -H "Content-Type: application/json" \
+  -d '{"title": "Write a better README", "description": "Add examples", "priority": "low", "status": "done"}'
+
 curl -X DELETE http://127.0.0.1:8000/tickets/1
 ```
 
@@ -94,12 +99,13 @@ streamlit run ui/streamlit_app.py
 ```
 
 Open <http://localhost:8501>. Use the form to create tickets, the sidebar filters
-to narrow the list, and each ticket's **Update status** control to move it from
-`open` to `in_progress` to `done`. The update button only appears once the
-dropdown differs from the saved status. The **Delete ticket** popover removes a
-ticket after an explicit confirmation. After a ticket is created, the form clears
-and resets to the default priority; if creation fails, your input is kept for
-editing.
+to narrow the list, and each ticket's **Status** and **Priority** controls to
+update those fields directly. An update button only appears once the dropdown
+differs from the saved value. Expand **Edit ticket details** to change the title,
+description, priority, and status together with **Save changes**. The **Delete
+ticket** popover removes a ticket after an explicit confirmation. After a ticket
+is created, the form clears and resets to the default priority; if creation fails,
+your input is kept for editing.
 
 ## Run the Tests
 
@@ -107,19 +113,20 @@ editing.
 pytest -v
 ```
 
-Expected output: **11 passed**. The suite covers health checks, create/list,
-status and priority updates, validation failures (422), missing-ticket handling
-(404), filtering, deletion, and persistence across app restarts.
+Expected output: **13 passed**. The suite covers health checks, create/list,
+partial and full updates, status/priority updates, validation failures (422),
+missing-ticket handling (404), filtering, deletion, and persistence across app
+restarts.
 
 ## API Reference
 
-| Method   | Path                    | Description                                      |
-| -------- | ----------------------- | ------------------------------------------------ |
-| `GET`    | `/health`               | Returns `{"status": "ok"}`                       |
-| `GET`    | `/tickets`              | List tickets; optional `status` / `priority`     |
-| `POST`   | `/tickets`              | Create a ticket, returns `201`                   |
-| `PATCH`  | `/tickets/{ticket_id}`  | Update `status` and/or `priority`; `404` if absent |
-| `DELETE` | `/tickets/{ticket_id}`  | Delete a ticket, returns `204`; `404` if absent  |
+| Method   | Path                    | Description                                             |
+| -------- | ----------------------- | ------------------------------------------------------- |
+| `GET`    | `/health`               | Returns `{"status": "ok"}`                              |
+| `GET`    | `/tickets`              | List tickets; optional `status` / `priority`            |
+| `POST`   | `/tickets`              | Create a ticket, returns `201`                          |
+| `PATCH`  | `/tickets/{ticket_id}`  | Update any of `title`, `description`, `status`, `priority`; `404` if absent |
+| `DELETE` | `/tickets/{ticket_id}`  | Delete a ticket, returns `204`; `404` if absent         |
 
 ## Implementation Notes
 
@@ -131,7 +138,11 @@ status and priority updates, validation failures (422), missing-ticket handling
   checks in routes.
 - **PATCH only changes what it receives.** `update_ticket()` loads the existing
   row first and falls back to its current values for any field passed as `None`.
-  That keeps `{"status": "done"}` from accidentally resetting the priority.
+  That keeps `{"status": "done"}` from accidentally resetting the priority, while
+  sending all four fields updates the whole ticket in one request.
+- **Same validation on create and update.** `TicketUpdate` reuses the `Literal`
+  types and blank-title validator from `TicketCreate`, so PATCH cannot sneak in an
+  invalid status, priority, or empty title.
 - **404 is decided in one place.** `update_ticket()` returns `None` for an unknown
   ID and the route translates that into `HTTPException(404)`, which keeps the SQL
   layer free of HTTP concerns.

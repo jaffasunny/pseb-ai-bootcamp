@@ -62,6 +62,22 @@ def flash(message: str, kind: str = "success") -> None:
     st.session_state["flash"] = (kind, message)
 
 
+TICKET_WIDGET_FIELDS = (
+    "status",
+    "priority",
+    "edit_title",
+    "edit_description",
+    "edit_priority",
+    "edit_status",
+)
+
+
+def reset_ticket_widgets(ticket_id: int) -> None:
+    """Clear cached control values so they re-read the ticket's saved fields."""
+    for field in TICKET_WIDGET_FIELDS:
+        st.session_state.pop(f"{field}_{ticket_id}", None)
+
+
 st.set_page_config(page_title="Mini Ticket Tracker", layout="centered")
 st.title("Mini Ticket Tracker")
 st.caption(f"Connected to {API_URL}")
@@ -147,11 +163,19 @@ if not tickets:
     st.info("No tickets yet.")
 else:
     for ticket in tickets:
+        ticket_id = ticket["id"]
+
+        # Any successful write flags this ticket's controls for a reset. Widget
+        # keys are dropped before they are re-created so dropdowns and the edit
+        # form always mirror the values that are actually saved.
+        if st.session_state.pop(f"reset_ticket_{ticket_id}", False):
+            reset_ticket_widgets(ticket_id)
+
         with st.container(border=True):
             info_col, action_col = st.columns([3, 2])
 
             with info_col:
-                st.markdown(f"**#{ticket['id']} · {ticket['title']}**")
+                st.markdown(f"**#{ticket_id} · {ticket['title']}**")
                 st.caption(
                     f"Priority: **{ticket['priority']}** · "
                     f"Status: **{humanize(ticket['status'])}** · "
@@ -160,52 +184,135 @@ else:
                 if ticket["description"]:
                     st.write(ticket["description"])
 
-            # 4. Status update control -> PATCH /tickets/{id}
             with action_col:
+                # 4. Quick status update -> PATCH /tickets/{id}
                 new_status = st.selectbox(
                     "Status",
                     options=STATUS_OPTIONS,
                     index=STATUS_OPTIONS.index(ticket["status"]),
-                    key=f"status_{ticket['id']}",
+                    key=f"status_{ticket_id}",
                     format_func=humanize,
-                    label_visibility="collapsed",
                 )
                 # Only show the action when the dropdown no longer matches the
                 # saved status, so there is never a no-op update button.
                 if new_status != ticket["status"]:
-                    if st.button("Update status", key=f"update_{ticket['id']}"):
+                    if st.button("Update status", key=f"update_status_{ticket_id}"):
                         try:
                             resp = httpx.patch(
-                                f"{API_URL}/tickets/{ticket['id']}",
+                                f"{API_URL}/tickets/{ticket_id}",
                                 json={"status": new_status},
                                 timeout=TIMEOUT,
                             )
                             if resp.status_code == 200:
-                                flash(f"Ticket #{ticket['id']} is now {humanize(new_status)}.")
+                                st.session_state[f"reset_ticket_{ticket_id}"] = True
+                                flash(f"Ticket #{ticket_id} is now {humanize(new_status)}.")
                                 st.rerun()
                             else:
                                 st.error(f"Error ({resp.status_code}): {error_message(resp)}")
                         except httpx.HTTPError as exc:
                             st.error(f"API request failed: {exc}")
 
-                # 5. Delete control -> DELETE /tickets/{id} (stretch goal).
-                # A popover keeps the destructive action behind an explicit confirmation.
-                with st.popover("Delete ticket", use_container_width=True):
-                    st.caption("This permanently removes the ticket.")
-                    if st.button(
-                        "Confirm delete",
-                        key=f"confirm_delete_{ticket['id']}",
-                        type="primary",
-                    ):
+                # 5. Quick priority update -> PATCH /tickets/{id}
+                new_priority = st.selectbox(
+                    "Priority",
+                    options=PRIORITY_OPTIONS,
+                    index=PRIORITY_OPTIONS.index(ticket["priority"]),
+                    key=f"priority_{ticket_id}",
+                )
+                if new_priority != ticket["priority"]:
+                    if st.button("Update priority", key=f"update_priority_{ticket_id}"):
                         try:
-                            resp = httpx.delete(
-                                f"{API_URL}/tickets/{ticket['id']}",
+                            resp = httpx.patch(
+                                f"{API_URL}/tickets/{ticket_id}",
+                                json={"priority": new_priority},
                                 timeout=TIMEOUT,
                             )
-                            if resp.status_code == 204:
-                                flash(f"Ticket #{ticket['id']} deleted.")
+                            if resp.status_code == 200:
+                                st.session_state[f"reset_ticket_{ticket_id}"] = True
+                                flash(f"Ticket #{ticket_id} priority is now {new_priority}.")
                                 st.rerun()
                             else:
                                 st.error(f"Error ({resp.status_code}): {error_message(resp)}")
                         except httpx.HTTPError as exc:
                             st.error(f"API request failed: {exc}")
+
+                # 6. Delete control -> DELETE /tickets/{id} (stretch goal).
+                # A popover keeps the destructive action behind an explicit confirmation.
+                with st.popover("Delete ticket", use_container_width=True):
+                    st.caption("This permanently removes the ticket.")
+                    if st.button(
+                        "Confirm delete",
+                        key=f"confirm_delete_{ticket_id}",
+                        type="primary",
+                    ):
+                        try:
+                            resp = httpx.delete(
+                                f"{API_URL}/tickets/{ticket_id}",
+                                timeout=TIMEOUT,
+                            )
+                            if resp.status_code == 204:
+                                flash(f"Ticket #{ticket_id} deleted.")
+                                st.rerun()
+                            else:
+                                st.error(f"Error ({resp.status_code}): {error_message(resp)}")
+                        except httpx.HTTPError as exc:
+                            st.error(f"API request failed: {exc}")
+
+            # 7. Full ticket editor -> PATCH with every field.
+            with st.expander("Edit ticket details"):
+                with st.form(f"edit_ticket_{ticket_id}"):
+                    edit_title = st.text_input(
+                        "Title",
+                        value=ticket["title"],
+                        key=f"edit_title_{ticket_id}",
+                    )
+                    edit_description = st.text_area(
+                        "Description",
+                        value=ticket["description"],
+                        key=f"edit_description_{ticket_id}",
+                    )
+                    edit_priority_col, edit_status_col = st.columns(2)
+                    with edit_priority_col:
+                        edit_priority = st.selectbox(
+                            "Priority",
+                            options=PRIORITY_OPTIONS,
+                            index=PRIORITY_OPTIONS.index(ticket["priority"]),
+                            key=f"edit_priority_{ticket_id}",
+                        )
+                    with edit_status_col:
+                        edit_status = st.selectbox(
+                            "Status",
+                            options=STATUS_OPTIONS,
+                            index=STATUS_OPTIONS.index(ticket["status"]),
+                            key=f"edit_status_{ticket_id}",
+                            format_func=humanize,
+                        )
+                    save_changes = st.form_submit_button("Save changes")
+
+                    if save_changes:
+                        payload = {
+                            "title": edit_title.strip(),
+                            "description": edit_description.strip(),
+                            "priority": edit_priority,
+                            "status": edit_status,
+                        }
+                        current = {key: ticket[key] for key in payload}
+                        if not payload["title"]:
+                            st.error("Title is required.")
+                        elif payload == current:
+                            st.info("No changes to save.")
+                        else:
+                            try:
+                                resp = httpx.patch(
+                                    f"{API_URL}/tickets/{ticket_id}",
+                                    json=payload,
+                                    timeout=TIMEOUT,
+                                )
+                                if resp.status_code == 200:
+                                    st.session_state[f"reset_ticket_{ticket_id}"] = True
+                                    flash(f"Ticket #{ticket_id} updated.")
+                                    st.rerun()
+                                else:
+                                    st.error(f"Error ({resp.status_code}): {error_message(resp)}")
+                            except httpx.HTTPError as exc:
+                                st.error(f"API request failed: {exc}")
