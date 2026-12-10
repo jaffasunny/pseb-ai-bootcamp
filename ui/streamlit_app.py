@@ -160,3 +160,25 @@ else:
                                 st.error(f"Error ({resp.status_code}): {error_message(resp)}")
                         except httpx.HTTPError as exc:
                             st.error(f"API request failed: {exc}")
+
+                # 5. Delete control -> DELETE /tickets/{id} (stretch goal).
+                # A popover keeps the destructive action behind an explicit confirmation.
+                with st.popover("Delete ticket", use_container_width=True):
+                    st.caption("This permanently removes the ticket.")
+                    if st.button(
+                        "Confirm delete",
+                        key=f"confirm_delete_{ticket['id']}",
+                        type="primary",
+                    ):
+                        try:
+                            resp = httpx.delete(
+                                f"{API_URL}/tickets/{ticket['id']}",
+                                timeout=TIMEOUT,
+                            )
+                            if resp.status_code == 204:
+                                flash(f"Ticket #{ticket['id']} deleted.")
+                                st.rerun()
+                            else:
+                                st.error(f"Error ({resp.status_code}): {error_message(resp)}")
+                        except httpx.HTTPError as exc:
+                            st.error(f"API request failed: {exc}")

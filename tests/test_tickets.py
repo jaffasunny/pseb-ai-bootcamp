@@ -124,6 +124,10 @@ def test_delete_ticket(tmp_path: Path) -> None:
     assert delete_resp.status_code == 204
     assert client.get("/tickets").json() == []
 
+    # A deleted ticket can no longer be updated.
+    patch_resp = client.patch(f"/tickets/{created['id']}", json={"status": "done"})
+    assert patch_resp.status_code == 404
+
     missing_resp = client.delete(f"/tickets/{created['id']}")
     assert missing_resp.status_code == 404
 

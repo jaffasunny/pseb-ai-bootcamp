@@ -95,7 +95,8 @@ streamlit run ui/streamlit_app.py
 
 Open <http://localhost:8501>. Use the form to create tickets, the sidebar filters
 to narrow the list, and each ticket's **Update status** control to move it from
-`open` to `in_progress` to `done`.
+`open` to `in_progress` to `done`. The **Delete ticket** popover removes a ticket
+after an explicit confirmation.
 
 ## Run the Tests
 
@@ -140,7 +141,8 @@ status and priority updates, validation failures (422), missing-ticket handling
 - `GET /tickets` accepts `status` and `priority` query filters (invalid values
   return `422`), with matching dropdowns in the Streamlit sidebar.
 - `created_at` is displayed as a readable local date/time in the UI.
-- `DELETE /tickets/{ticket_id}` is implemented and covered by a test.
+- `DELETE /tickets/{ticket_id}` is implemented, exposed in the UI behind a
+  confirmation popover, and covered by a test.
 
 ## Git Hygiene
 
