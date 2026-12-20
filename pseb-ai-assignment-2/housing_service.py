@@ -105,15 +105,59 @@ def run_housing_etl(
 
 def query_all_listings(db_path: Path) -> pd.DataFrame:
     """Task 2a: Return all clean listings joined with neighborhood `zone` from SQLite."""
-    raise NotImplementedError("Task 2a: Implement query_all_listings() in housing_service.py")
+    sql = """
+        SELECT
+            l.listing_id,
+            l.title,
+            a.area_name,
+            a.zone,
+            l.bedrooms,
+            l.baths,
+            l.sqft,
+            l.price_crore,
+            l.year_built
+        FROM listings l
+        INNER JOIN areas a ON l.area_id = a.area_id
+        ORDER BY l.listing_id ASC
+    """
+    with sqlite3.connect(db_path) as conn:
+        return pd.read_sql_query(sql, conn)
+
 
 def query_area_summary(db_path: Path, min_listings: int = 1) -> pd.DataFrame:
     """Task 2b: INNER JOIN + GROUP BY + parameterized HAVING COUNT(l.listing_id) >= ?."""
-    raise NotImplementedError("Task 2b: Implement query_area_summary() in housing_service.py")
+    sql = """
+        SELECT
+            a.area_name,
+            a.zone,
+            COUNT(l.listing_id) AS listing_count,
+            ROUND(AVG(l.price_crore), 2) AS avg_price_crore,
+            ROUND(AVG(l.sqft), 0) AS avg_sqft
+        FROM areas a
+        INNER JOIN listings l ON a.area_id = l.area_id
+        GROUP BY a.area_name, a.zone
+        HAVING COUNT(l.listing_id) >= ?
+        ORDER BY avg_price_crore DESC
+    """
+    with sqlite3.connect(db_path) as conn:
+        return pd.read_sql_query(sql, conn, params=(int(min_listings),))
+
 
 def query_empty_areas(db_path: Path) -> pd.DataFrame:
     """Task 2c: LEFT JOIN + WHERE l.listing_id IS NULL to find areas with zero listings."""
-    raise NotImplementedError("Task 2c: Implement query_empty_areas() in housing_service.py")
+    sql = """
+        SELECT
+            a.area_id,
+            a.area_name,
+            a.zone
+        FROM areas a
+        LEFT JOIN listings l ON a.area_id = l.area_id
+        WHERE l.listing_id IS NULL
+        ORDER BY a.area_name ASC
+    """
+    with sqlite3.connect(db_path) as conn:
+        return pd.read_sql_query(sql, conn)
+
 
 def find_similar_homes(
     listings_df: pd.DataFrame,
