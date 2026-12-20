@@ -36,7 +36,72 @@ def run_housing_etl(
       - Input:  untouched areas_df (6 rows) and raw_listings_df (23 rows)
       - Output: (clean_df with 20 rows, report dict) + SQLite DB + quality_report.json
     """
-    raise NotImplementedError("Task 1: Implement run_housing_etl() in housing_service.py")
+    clean = raw_listings_df.copy()
+    report = {"raw_listings": int(len(raw_listings_df))}
+
+    # 1) Remove exact duplicate listing_id rows (keep first occurrence).
+    before = len(clean)
+    clean = clean.drop_duplicates(subset=["listing_id"]).copy()
+    report["duplicates_removed"] = int(before - len(clean))
+
+    # 2) Normalize messy area_raw strings and attach area_id.
+    clean["area_name"] = (
+        clean["area_raw"].astype(str).str.strip().str.lower().map(AREA_MAP)
+    )
+    if clean["area_name"].isna().any():
+        unmapped = clean.loc[clean["area_name"].isna(), "area_raw"].unique().tolist()
+        raise ValueError(f"Unmapped area_raw values: {unmapped}")
+
+    area_lookup = dict(zip(areas_df["area_name"], areas_df["area_id"]))
+    clean["area_id"] = clean["area_name"].map(area_lookup)
+    if clean["area_id"].isna().any():
+        raise ValueError("Some normalized area names are missing from areas_df")
+
+    # 3) Drop impossible prices (<= 0).
+    before = len(clean)
+    clean = clean[clean["price_crore"] > 0].copy()
+    report["negative_prices_dropped"] = int(before - len(clean))
+
+    # 4) Drop extreme price outliers using the IQR upper fence.
+    q1 = clean["price_crore"].quantile(0.25)
+    q3 = clean["price_crore"].quantile(0.75)
+    iqr = q3 - q1
+    upper_limit = q3 + 1.5 * iqr
+    before = len(clean)
+    clean = clean[clean["price_crore"] <= upper_limit].copy()
+    report["outlier_prices_dropped"] = int(before - len(clean))
+
+    # 5) Keep rows with blank year_built (do NOT dropna blindly).
+    report["missing_year_built_kept"] = int(clean["year_built"].isna().sum())
+
+    columns = [
+        "listing_id",
+        "title",
+        "area_id",
+        "area_name",
+        "bedrooms",
+        "baths",
+        "sqft",
+        "price_crore",
+        "year_built",
+    ]
+    clean = clean[columns].reset_index(drop=True)
+    report["clean_listings"] = int(len(clean))
+
+    # 6) Persist clean tables to SQLite and write quality report JSON.
+    db_path = Path(db_path)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    areas_out = areas_df.copy()
+
+    with sqlite3.connect(db_path) as conn:
+        areas_out.to_sql("areas", conn, if_exists="replace", index=False)
+        clean.to_sql("listings", conn, if_exists="replace", index=False)
+
+    report_path = db_path.parent / "quality_report.json"
+    report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+    return clean, report
+
 
 def query_all_listings(db_path: Path) -> pd.DataFrame:
     """Task 2a: Return all clean listings joined with neighborhood `zone` from SQLite."""
