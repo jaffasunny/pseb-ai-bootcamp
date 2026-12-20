@@ -170,4 +170,34 @@ def find_similar_homes(
     Task 3: Rank the closest matching Karachi homes by [bedrooms, sqft, price_crore].
     Uses min-max scaling (0..1) + Euclidean distance (`np.linalg.norm(home_vec - target_vec)`).
     """
-    raise NotImplementedError("Task 3: Implement find_similar_homes() in housing_service.py")
+    if listings_df.empty:
+        empty = listings_df.copy()
+        empty["match_pct"] = pd.Series(dtype=float)
+        return empty.head(top_n)
+
+    raw_matrix = listings_df[MATCH_FEATURE_COLS].to_numpy(dtype=np.float64)
+
+    col_min = raw_matrix.min(axis=0)
+    col_max = raw_matrix.max(axis=0)
+    safe_span = np.where(col_max - col_min == 0, 1.0, col_max - col_min)
+    norm_matrix = (raw_matrix - col_min) / safe_span
+
+    target_raw = np.array(
+        [float(target_bedrooms), float(target_sqft), float(target_price_crore)],
+        dtype=np.float64,
+    )
+    target_norm = (target_raw - col_min) / safe_span
+
+    max_dist = float(np.sqrt(len(MATCH_FEATURE_COLS)))
+    match_scores = []
+    for i in range(norm_matrix.shape[0]):
+        dist = float(np.linalg.norm(norm_matrix[i] - target_norm))
+        match_pct = round(max(0.0, 1.0 - dist / max_dist) * 100, 1)
+        match_scores.append(match_pct)
+
+    ranked = listings_df.copy()
+    ranked["match_pct"] = match_scores
+    ranked = ranked.sort_values(
+        by=["match_pct", "listing_id"], ascending=[False, True], kind="stable"
+    )
+    return ranked.head(top_n).reset_index(drop=True)
