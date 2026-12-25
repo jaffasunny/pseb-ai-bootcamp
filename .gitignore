@@ -7,3 +7,5 @@ __pycache__/
 *.sqlite3
 .pytest_cache/
 .streamlit/
+artifacts/
+*.joblib
