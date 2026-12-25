@@ -1,10 +1,12 @@
-"""DeliveryIQ training: leakage-aware split, model comparison, cutoff & error analysis.
+"""Track B (Bank Loan Approval) training.
 
-Run from this folder (or from the workspace root):
+Run from this folder:
     python train.py
 
-Writes the winning fitted Pipeline to ``artifacts/deliveryiq_v1.joblib`` and an
-evaluation summary to ``artifacts/evaluation_report.json`` (both gitignored).
+Stratified 60/20/20 split (random_state=42) BEFORE any imputer, encoder or scaler
+is fitted; Dummy baseline vs real candidates on the same validation split;
+validation-tuned cutoff; confusion matrix, concrete error analysis and protected-group
+fairness audit; one-time sealed test; saves winning Pipeline to artifacts/.
 """
 
 from __future__ import annotations
@@ -30,7 +32,9 @@ from sklearn.pipeline import Pipeline
 from sklearn.tree import DecisionTreeClassifier
 
 from pipeline import (
+    DEFAULT_THRESHOLD,
     MODEL_FEATURES,
+    PROTECTED_AUDIT_COLUMNS,
     SAFE_FEATURES,
     TARGET_COL,
     add_domain_features,
@@ -38,16 +42,22 @@ from pipeline import (
 )
 
 ROOT = Path(__file__).resolve().parent
-DATA_PATH = ROOT / "data" / "delivery_orders.csv"
-ARTIFACT_PATH = ROOT / "artifacts" / "deliveryiq_v1.joblib"
+DATA_PATH = ROOT / "data" / "loan_applications.csv"
+ARTIFACT_PATH = ROOT / "artifacts" / "loan_model_v1.joblib"
 REPORT_PATH = ROOT / "artifacts" / "evaluation_report.json"
 RANDOM_STATE = 42
+KEY_ERROR_FEATURES = [
+    "monthly_income", "credit_score", "loan_amount", "loan_term_months",
+    "existing_monthly_debt", "employment_type", "debt_to_income",
+    "loan_to_annual_income",
+]
 
 
-def load_features_and_target() -> tuple[pd.DataFrame, pd.Series]:
-    """Load raw orders and derive checkout-safe features (before any split/fit)."""
-    orders = add_domain_features(pd.read_csv(DATA_PATH))
-    return orders[MODEL_FEATURES], orders[TARGET_COL]
+def load_features_and_target() -> tuple[pd.DataFrame, pd.Series, pd.DataFrame]:
+    """Load raw applications and derive intake-safe features (before any split/fit)."""
+    raw = pd.read_csv(DATA_PATH)
+    enriched = add_domain_features(raw)
+    return enriched[MODEL_FEATURES], enriched[TARGET_COL], raw
 
 
 def make_splits(X: pd.DataFrame, y: pd.Series):
@@ -64,15 +74,15 @@ def make_splits(X: pd.DataFrame, y: pd.Series):
 def candidate_models(X_train: pd.DataFrame, y_train: pd.Series) -> list[tuple[str, object]]:
     """Dummy baseline + real models, including a GridSearchCV-tuned stretch candidate.
 
-    GridSearchCV uses StratifiedKFold on X_train only; X_val stays untouched until
+    GridSearchCV runs StratifiedKFold on X_train only; X_val stays untouched until
     every candidate is scored on the exact same validation split.
     """
     tuned_rf = GridSearchCV(
         estimator=build_pipeline(RandomForestClassifier(random_state=RANDOM_STATE)),
         param_grid={
             "model__n_estimators": [100, 200],
-            "model__max_depth": [3, 5],
-            "model__min_samples_leaf": [1, 3],
+            "model__max_depth": [4, 6],
+            "model__min_samples_leaf": [3, 8],
         },
         scoring="f1",
         cv=StratifiedKFold(n_splits=5, shuffle=True, random_state=RANDOM_STATE),
@@ -87,13 +97,13 @@ def candidate_models(X_train: pd.DataFrame, y_train: pd.Series) -> list[tuple[st
         ("LogisticRegression(balanced)", LogisticRegression(
             max_iter=1000, class_weight="balanced", random_state=RANDOM_STATE
         )),
-        ("DecisionTree(depth=3)", DecisionTreeClassifier(
-            max_depth=3, random_state=RANDOM_STATE
+        ("DecisionTree(depth=4)", DecisionTreeClassifier(
+            max_depth=4, min_samples_leaf=10, random_state=RANDOM_STATE
         )),
-        ("RandomForest(100, depth=5)", RandomForestClassifier(
-            n_estimators=100, max_depth=5, random_state=RANDOM_STATE
+        ("RandomForest(150, depth=6)", RandomForestClassifier(
+            n_estimators=150, max_depth=6, min_samples_leaf=5, random_state=RANDOM_STATE
         )),
-        (f"TunedRandomForest({tuned_rf.best_params_['model__n_estimators']})", tuned_rf.best_estimator_),
+        ("TunedRandomForest", tuned_rf.best_estimator_),
     ]
 
 
@@ -115,79 +125,119 @@ def classification_metrics(y_true, y_pred, y_prob=None) -> dict:
 
 
 def choose_cutoff(y_true, y_prob, steps: int = 17) -> tuple[float, pd.DataFrame]:
-    """Pick the probability cutoff on validation only.
+    """Pick the approval probability cutoff on validation only.
 
-    Rank by F1, then recall (a missed late order / FN means cold food and is
-    costlier than an unnecessary warning voucher / FP). On a flat plateau of
-    equally good cutoffs, prefer the one nearest the prior default of 0.35
-    rather than an arbitrary extreme value.
+    Rank by F1, then recall (FN = wrongly rejecting a creditworthy applicant has
+    fairness and lost-business costs). On flat plateaus prefer the cutoff nearest
+    the prior of 0.50 rather than an arbitrary extreme value.
     """
     rows = []
     for threshold in np.round(np.linspace(0.10, 0.90, steps), 2):
         preds = (y_prob >= threshold).astype(int)
-        m = classification_metrics(y_true, preds)
-        rows.append({"cutoff": round(float(threshold), 2), **m})
+        rows.append({"cutoff": round(float(threshold), 2), **classification_metrics(y_true, preds)})
     table = pd.DataFrame(rows)
-    table["distance_from_prior"] = (table["cutoff"] - 0.35).abs()
+    table["distance_from_prior"] = (table["cutoff"] - DEFAULT_THRESHOLD).abs()
     best = table.sort_values(
         by=["f1", "recall", "distance_from_prior"], ascending=[False, False, True]
     ).iloc[0]
     return float(best["cutoff"]), table
 
 
+def _to_builtin(value):
+    """Convert numpy scalars to plain Python for JSON serialization."""
+    if hasattr(value, "item"):
+        return value.item()
+    return value
+
+
 def describe_mistakes(
     X_val: pd.DataFrame, y_val: pd.Series, y_pred: np.ndarray, y_prob: np.ndarray
 ) -> list[dict]:
-    """Return concrete FP and FN validation rows with their original order_id."""
+    """Return concrete FP and FN validation rows with their original application_id."""
     fp_mask = (y_val.to_numpy() == 0) & (y_pred == 1)
     fn_mask = (y_val.to_numpy() == 1) & (y_pred == 0)
     mistakes = []
-    for kind, mask in [("FP (false alarm)", fp_mask), ("FN (missed late order)", fn_mask)]:
+    for kind, mask in [
+        ("FP (false approval: credit loss risk)", fp_mask),
+        ("FN (false rejection: lost creditworthy customer)", fn_mask),
+    ]:
         if not mask.any():
             continue
-        idx = int(np.flatnonzero(mask)[0])
+        # Pick the highest-confidence mistake of this kind for a clear example.
+        candidates = np.flatnonzero(mask)
+        idx = int(candidates[np.argmax(np.abs(y_prob[candidates] - 0.5))])
         row = X_val.iloc[idx]
         mistakes.append({
             "type": kind,
-            "row_index": int(X_val.index[idx]),
-            **{col: (float(row[col]) if col in ("distance_km", "estimated_prep_mins") else int(row[col]))
-               for col in SAFE_FEATURES},
-            "estimated_total_mins": float(row["estimated_total_mins"]),
-            "actual_is_late": int(y_val.iloc[idx]),
-            "prob_late": round(float(y_prob[idx]), 3),
+            "application_id": int(X_val.index[idx]) + 1,
+            **{col: _to_builtin(row[col]) for col in KEY_ERROR_FEATURES},
+            "actual_approved": int(y_val.iloc[idx]),
+            "prob_approve": round(float(y_prob[idx]), 3),
         })
     return mistakes
 
 
+def fairness_audit(
+    raw: pd.DataFrame,
+    X_val: pd.DataFrame,
+    y_val: pd.Series,
+    y_pred: np.ndarray,
+) -> list[dict]:
+    """Audit error rates by protected attributes (never used as model inputs)."""
+    rows = []
+    y_true = y_val.to_numpy()
+    for col in PROTECTED_AUDIT_COLUMNS:
+        values = raw.loc[X_val.index, col]
+        if col == "age":
+            arr = values.to_numpy()
+            groups = pd.Series(np.where(arr < 35, "age<35", np.where(arr < 50, "35-49", "50+")))
+        else:
+            groups = values.astype(str)
+        for group in sorted(pd.unique(groups)):
+            mask = (groups.to_numpy() == group)
+            n = int(mask.sum())
+            if n == 0:
+                continue
+            yt, yp = y_true[mask], y_pred[mask]
+            negatives = int((yt == 0).sum())
+            positives = int((yt == 1).sum())
+            rows.append({
+                "attribute": col,
+                "group": str(group),
+                "n": n,
+                "actual_approval_rate": round(float(yt.mean()), 3),
+                "predicted_approval_rate": round(float(yp.mean()), 3),
+                "FPR_false_approve": round(float(((yt == 0) & (yp == 1)).sum() / negatives), 3) if negatives else None,
+                "FNR_false_reject": round(float(((yt == 1) & (yp == 0)).sum() / positives), 3) if positives else None,
+            })
+    return rows
+
+
 def train_and_save() -> pd.DataFrame:
-    """Compare models on validation, lock the winner + cutoff, score sealed test once."""
-    X, y = load_features_and_target()
+    """Compare models on validation, lock winner + cutoff, score sealed test once."""
+    X, y, raw = load_features_and_target()
     X_train, X_val, X_test, y_train, y_val, y_test = make_splits(X, y)
     print(
         f"Stratified split (random_state={RANDOM_STATE}): "
-        f"train={len(X_train)}, val={len(X_val)}, sealed test={len(X_test)}"
+        f"train={len(X_train)}, val={len(X_val)}, sealed test={len(X_test)}; "
+        f"base approval rate={y.mean():.1%}"
     )
 
-    scoreboard_rows = []
-    fitted = {}
+    scoreboard_rows, fitted = [], {}
     for name, estimator in candidate_models(X_train, y_train):
         pipe = estimator if isinstance(estimator, Pipeline) else build_pipeline(estimator)
         pipe.fit(X_train, y_train)
         val_prob = pipe.predict_proba(X_val)[:, 1]
-        val_pred = (val_prob >= 0.5).astype(int)
-        metrics = classification_metrics(y_val, val_pred, val_prob)
+        val_pred = (val_prob >= DEFAULT_THRESHOLD).astype(int)
         fitted[name] = (pipe, val_prob)
-        scoreboard_rows.append({"Model": name, "Cutoff": 0.50, **metrics})
+        scoreboard_rows.append({"Model": name, "Cutoff": DEFAULT_THRESHOLD, **classification_metrics(y_val, val_pred, val_prob)})
 
     scoreboard = pd.DataFrame(scoreboard_rows)
-    print("\n=== DeliveryIQ Validation Scoreboard (cutoff = 0.50) ===")
+    print(f"\n=== Validation Scoreboard (cutoff = {DEFAULT_THRESHOLD:.2f}) ===")
     print(scoreboard.to_string(index=False))
 
-    # Select the best real model on validation F1 (Dummy is a reference, never a winner).
     real_rows = scoreboard[scoreboard["Model"] != "DummyClassifier(most_frequent)"]
-    best_row = real_rows.sort_values(
-        by=["f1", "recall"], ascending=[False, False]
-    ).iloc[0]
+    best_row = real_rows.sort_values(by=["f1", "recall"], ascending=[False, False]).iloc[0]
     best_name = str(best_row["Model"])
     best_pipe, best_val_prob = fitted[best_name]
 
@@ -195,14 +245,15 @@ def train_and_save() -> pd.DataFrame:
     val_pred = (best_val_prob >= cutoff).astype(int)
     val_metrics = classification_metrics(y_val, val_pred, best_val_prob)
     mistakes = describe_mistakes(X_val, y_val, val_pred, best_val_prob)
+    fairness = fairness_audit(raw, X_val, y_val, val_pred)
 
     print(f"\n=== Winner: {best_name} | chosen validation cutoff = {cutoff:.2f} ===")
     print(f"Validation metrics: {val_metrics}")
-    print("Validation confusion matrix (TN, FP, FN, TP):",
-          val_metrics["TN"], val_metrics["FP"], val_metrics["FN"], val_metrics["TP"])
     print("Concrete validation mistakes:")
     for m in mistakes:
         print("  ", m)
+    print("\nProtected-attribute fairness audit (validation only, NOT model inputs):")
+    print(pd.DataFrame(fairness).to_string(index=False))
 
     # Sealed test is scored exactly once, after model AND cutoff are locked.
     test_prob = best_pipe.predict_proba(X_test)[:, 1]
@@ -214,14 +265,17 @@ def train_and_save() -> pd.DataFrame:
     ARTIFACT_PATH.parent.mkdir(parents=True, exist_ok=True)
     joblib.dump(best_pipe, ARTIFACT_PATH)
     report = {
+        "track": "B — Bank Loan Approval",
         "random_state": RANDOM_STATE,
         "split_sizes": {"train": len(X_train), "val": len(X_val), "test": len(X_test)},
+        "base_approval_rate": round(float(y.mean()), 3),
         "scoreboard": scoreboard.to_dict(orient="records"),
         "winner": best_name,
         "winner_params": best_pipe.get_params()["model"].get_params(),
         "chosen_cutoff": cutoff,
         "validation_metrics": val_metrics,
         "validation_mistakes": mistakes,
+        "fairness_audit": fairness,
         "sealed_test_metrics": test_metrics,
         "cutoff_sweep": cutoff_table.to_dict(orient="records"),
         "safe_features": SAFE_FEATURES,

@@ -1,0 +1,9 @@
+monthly_income,credit_score,loan_amount,loan_term_months,existing_monthly_debt,savings_balance,employment_years,employment_type,loan_purpose,city_tier,education_level
+90460.0,506.0,262327.0,48,14409.0,143788.0,14.0,salaried,auto,metro,bachelor
+29136.0,662.0,1859307.0,48,5850.0,285988.0,20.2,business,business,metro,master
+122147.0,689.0,742595.0,60,34258.0,163791.0,4.0,salaried,business,tier2,bachelor
+111918.0,697.0,925598.0,12,29898.0,123021.0,0.4,,auto,rural,master
+47239.0,631.0,1039352.0,48,14251.0,335570.0,31.4,salaried,personal,tier2,bachelor
+257766.0,591.0,423318.0,12,29046.0,976090.0,10.9,salaried,personal,metro,bachelor
+45906.0,732.0,435862.0,12,3114.0,30937.0,8.5,unemployed,home,metro,master
+35737.0,584.0,1050907.0,60,159.0,119312.0,24.9,self_employed,business,tier2,bachelor

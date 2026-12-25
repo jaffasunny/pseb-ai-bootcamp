@@ -1,121 +1,142 @@
-# Model Card: DeliveryIQ Late-Risk Classifier v1
+# Model Card: LoanIQ Bank Loan Approval Assistant v1 (Track B)
 
 ## Intended use & prediction moment
-Warn QuickBite operations and customers **at checkout** when an order has an elevated risk
-of arriving more than 30 minutes late (e.g. offer a proactive notice or voucher).
-Scoring happens **before dispatch**, using only information known at checkout.
-It is a decision-support warning, not an automated guarantee, price, or punishment mechanism.
+Provide an **intake-stage decision-support probability** that an application should be
+approved by lending policy, to help human underwriters prioritise review. Scoring happens
+**before** any decision or disbursement, using only intake form data.
+**This model must not make automated adverse credit decisions**; applications near the
+cutoff (±0.05) are flagged for mandatory manual review in `app.py`.
 
-## Dataset & leakage check
-- **Source:** `data/delivery_orders.csv` — 300 fictional QuickBite orders, 37 late (12.3%).
-- **Target `y`:** `is_late` (1 = delivered > 30 min late, 0 = on time).
-- **Safe features `X`:** `distance_km`, `item_count`, `estimated_prep_mins`, `is_rainy`,
-  `is_peak_hour`, plus checkout-safe derived `estimated_total_mins`
-  (`estimated_prep_mins + 2 * distance_km`), `distance_band`, `size_band`.
-- **Rejected columns:** `delivery_mins` (future leakage — directly defines `is_late`),
-  `actual_prep_mins` (future leakage — known only after kitchen prep), `order_id`
-  (identifier / pseudo-PII), and PII fields (`customer_name`, `phone`, `cnic`, not collected).
-- **Split:** stratified 60 / 20 / 20 (`train=180`, `val=60`, `sealed test=60`) with
-  `random_state=42`, performed **before** fitting any imputer, scaler, encoder or model.
-  All imputation/scaling/one-hot statistics live inside the fitted `Pipeline`, so no
-  validation or test information leaks into preprocessing. `GridSearchCV` (5-fold) also
-  uses training rows only.
+## Dataset
+- **Source:** `data/loan_applications.csv` — 900 **synthetic** applications generated
+  reproducibly by `data/make_dataset.py` (`seed=42`) for teaching; no real customers or
+  real PII. Approval base rate: **45.7%** (411 approved / 489 declined).
+- **Realistic missingness:** 211 blank cells across `monthly_income` (4%),
+  `credit_score` (4%), `savings_balance` (6%), `employment_years` (5%),
+  `employment_type` (3%), handled inside the fitted pipeline by `SimpleImputer`.
+- **Target `y`:** `loan_approved` (1 = policy would approve, 0 = policy would decline).
+  **FP** = recommending approval for an applicant who should be declined (credit-loss risk).
+  **FN** = recommending decline for a creditworthy applicant (unfair exclusion + lost business).
+- **Safe features `X`:** 11 intake fields + derived `debt_to_income`,
+  `loan_to_annual_income`, `monthly_installment_est`.
+- **Rejected columns:** `applicant_name`, `phone`, `cnic`, `application_id` (PII / identifier);
+  `gender`, `marital_status`, `religion`, `age` (protected attributes — audited for fairness
+  but never used as inputs); `disbursed_amount`, `months_to_first_default`, `repaid_on_time`
+  (future/post-decision leakage — disbursement and repayment outcomes are unknown at intake).
+- **Split:** stratified 60 / 20 / 20 (`train=540`, `val=180`, `sealed test=180`) with
+  `random_state=42`, done **before** fitting any imputer, scaler, encoder or model.
+  `GridSearchCV` (5-fold) also runs on `X_train` only.
 
 ## Pipeline & reproducibility
 `ColumnTransformer` → numeric (`SimpleImputer(median)` + `StandardScaler`) and categorical
-(`SimpleImputer(most_frequent)` + `OneHotEncoder(handle_unknown="ignore")`), followed by
-the classifier. `remainder="drop"` drops stray columns as a second leakage safeguard.
-`train.py` saves the winning fitted `Pipeline` to `artifacts/deliveryiq_v1.joblib` via
-`joblib.dump()`; `predict.py` reloads it via `joblib.load()` in a fresh process and validates
-every row with Pydantic (`OrderInput`: `0 < distance_km <= 30`, `1 <= item_count <= 20`,
-`1 <= estimated_prep_mins <= 60`, binary flags, `extra="forbid"`, no NaN/Inf) **before**
-calling `.predict_proba()`. Invalid rows are rejected and logged to `artifacts/rejections.log`.
+(`SimpleImputer(most_frequent)` + `OneHotEncoder(handle_unknown="ignore")`), followed by the
+classifier; `remainder="drop"` drops stray columns as a second leakage guard.
+`train.py` exports the winning fitted `Pipeline` with `joblib.dump()` to
+`artifacts/loan_model_v1.joblib`. `predict.py` reloads it with `joblib.load()` in a fresh
+process and validates every row with Pydantic (`ApplicationInput`: credit score 300–850,
+positive income/loan, term in {12,24,36,48,60}, debt <= income, NaN/Inf blocked,
+`extra="forbid"` for PII/protected/leakage keys) **before** calling `.predict_proba()`.
+Blank imputable cells are allowed; invalid rows are rejected and logged to
+`artifacts/rejections.log`.
 
 ## Validation scoreboard (exact same validation split, cutoff = 0.50)
 
 | Model | TN | FP | FN | TP | Precision | Recall | F1 | ROC-AUC |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| DummyClassifier(most_frequent) | 53 | 0 | 7 | 0 | 0.000 | 0.000 | 0.000 | 0.500 |
-| LogisticRegression(balanced) | 44 | 9 | 1 | 6 | 0.400 | 0.857 | 0.545 | 0.881 |
-| **DecisionTree(depth=3)** | **48** | **5** | **2** | **5** | **0.500** | **0.714** | **0.588** | 0.832 |
-| RandomForest(100, depth=5) | 52 | 1 | 4 | 3 | 0.750 | 0.429 | 0.545 | 0.830 |
-| TunedRandomForest (GridSearchCV) | 51 | 2 | 4 | 3 | 0.600 | 0.429 | 0.500 | 0.833 |
+| DummyClassifier(most_frequent) | 98 | 0 | 82 | 0 | 0.000 | 0.000 | 0.000 | 0.500 |
+| **LogisticRegression(balanced) — winner** | **91** | **7** | **10** | **72** | **0.911** | **0.878** | **0.894** | **0.964** |
+| DecisionTree(depth=4) | 90 | 8 | 18 | 64 | 0.889 | 0.780 | 0.831 | 0.910 |
+| RandomForest(150, depth=6) | 93 | 5 | 18 | 64 | 0.928 | 0.780 | 0.848 | 0.945 |
+| TunedRandomForest (GridSearchCV) | 94 | 4 | 18 | 64 | 0.941 | 0.780 | 0.853 | 0.940 |
 
-*Stretch:* `GridSearchCV` tuned `n_estimators`, `max_depth`, `min_samples_leaf` on
-X_train (best CV F1 = 0.385); the tuned forest did not beat the simpler tree on validation.
+*Stretch:* `GridSearchCV` tuned `n_estimators`, `max_depth`, `min_samples_leaf` on X_train
+(best CV F1 = 0.864); the linear model generalised better than both tree families.
 
 ## Model choice & cutoff
-**Winner:** `DecisionTree(depth=3, random_state=42)` — highest validation F1 (0.588) at
-the pre-set comparison cutoff of 0.50, and interpretable (splits mostly on peak hour,
-estimated total minutes and distance). `LogisticRegression` had the best ROC-AUC (0.881)
-and recall, so it is a close runner-up; with only 7 late orders in validation, the F1
-difference of 0.043 is within noise and should be re-checked on more data.
+**Winner:** `LogisticRegression(max_iter=1000, class_weight="balanced", random_state=42)` —
+highest validation F1 (0.894) and ROC-AUC (0.964) at the pre-set comparison cutoff of 0.50.
+It is also easier to explain to underwriters and regulators than the tree ensembles.
 
-**Chosen cutoff: 0.35**, selected on validation only by sweeping 0.10–0.90 (rank by F1,
-then recall, then closest to the prior 0.35 on flat plateaus). For this tree, every cutoff
-from 0.15 to 0.70 yields the same predictions because leaf probabilities are discrete.
-At 0.35: **TN=48, FP=5, FN=2, TP=5**; **precision=0.500, recall=0.714, F1=0.588,
-ROC-AUC=0.832**. Lowering to 0.10 catches 1 more late order (FN=1) but adds 11 false
-alarms (FP=16, precision 0.273). Raising to 0.75 removes all warnings (recall 0).
-The 0.35 cutoff balances a **false alarm** (unnecessary voucher / eroded trust) against a
-**missed late order** (cold food, no proactive notice); FN is weighted slightly heavier,
-consistent with the tie-break toward recall.
+**Chosen cutoff: 0.50**, selected on validation by sweeping 0.10–0.90 (rank by F1, then
+recall, then closest to the 0.50 prior on flat plateaus). At 0.50: **TN=91, FP=7, FN=10,
+TP=72**; **precision=0.911, recall=0.878, F1=0.894, ROC-AUC=0.964**.
+Trade-off from the validation sweep: at cutoff 0.10, recall rises to 0.988 but FP jumps to
+30 (precision 0.730); at 0.90, precision is 1.000 but 28 creditworthy applicants are
+wrongly declined (recall 0.659). Choosing 0.50 keeps false approvals (credit loss) low
+while limiting false declines (unfair exclusion), and any prediction within ±0.05 of 0.50
+is routed to manual review.
 
 **Sealed test (scored once after model and cutoff were locked):**
-TN=49, FP=4, FN=3, TP=4; precision=0.500, recall=0.571, F1=0.533, ROC-AUC=0.892.
-The drop in recall versus validation is expected with only 7 late test orders and a small
-training set; it shows why the validation estimate is optimistic.
+TN=87, FP=11, FN=7, TP=75; precision=0.872, recall=0.915, F1=0.893, ROC-AUC=0.956 —
+stable against validation, no evidence of overfitting to the validation split.
 
 ## Error analysis — two specific validation mistakes
-1. **False alarm (FP), original `order_id` / row index 95:** `distance_km=3.1`,
-   `item_count=2`, `estimated_prep_mins=8`, `is_rainy=1`, `is_peak_hour=1`,
-   `estimated_total_mins=14.2`, predicted `prob_late=0.750`, actual `is_late=0`.
-   The tree treats *rain + peak hour* as a strong late signal, but this short, small order
-   was delivered on time. Impact: an unnecessary warning/voucher.
-2. **Missed case (FN), original row index 206:** `distance_km=7.5`, `item_count=4`,
-   `estimated_prep_mins=11`, `is_rainy=1`, `is_peak_hour=0`,
-   `estimated_total_mins=26.0`, predicted `prob_late=0.143`, actual `is_late=1`.
-   Because peak hour is the dominant split, a rainy, longer off-peak trip was missed.
-   Impact: customer receives cold food with no advance notice. A candidate fix is to add
-   more training examples of rainy off-peak long routes (or a model that interacts rain
-   and distance more smoothly, e.g. the LogisticRegression runner-up), then re-validate.
+1. **False approval (FP), `application_id=288`:** `monthly_income=54,013`,
+   `credit_score=734`, `loan_amount=742,159`, `loan_term_months=12`,
+   `existing_monthly_debt=12,490`, `employment_type=salaried`,
+   `debt_to_income=0.231`, `loan_to_annual_income=1.145`,
+   model `prob_approve=0.898`, policy `loan_approved=0`.
+   A strong credit score dominated the linear score, but a 12-month term on a PKR 742k
+   loan implies ~PKR 61.8k/month against PKR 54k income — an affordability interaction the
+   linear model misses. Impact: potential default / credit loss. Mitigation: add an explicit
+   installment-to-income feature and monotone affordability constraints, then re-validate.
+2. **False rejection (FN), `application_id=623`:** `monthly_income=50,183`,
+   `credit_score` **missing** (imputed to median), `loan_amount=1,118,138`,
+   `loan_term_months=36`, `existing_monthly_debt=11,051`, `employment_type=business`,
+   `loan_to_annual_income=1.857`, model `prob_approve=0.017`, policy `loan_approved=1`.
+   Missing credit history plus a high loan-to-income ratio pushed the score down, while the
+   policy approved based on collateral/business relationship information absent from the
+   intake form. Impact: unfair exclusion of a viable applicant. Mitigation: collect
+   consented credit-bureau history and collateral fields (never post-decision outcomes),
+   and always provide a human review path for declined applicants.
 
-## Subgroup fairness & limitations
-Validation subgroup slices (small samples — **directional only, not statistically reliable**):
+## Subgroup fairness audit (validation only; protected attributes were NEVER inputs)
 
-| Slice | n | late positives | Precision | Recall | F1 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `is_rainy=0` | 48 | 6 | 0.625 | 0.833 | 0.714 |
-| `is_rainy=1` | 12 | 1 | 0.000 | 0.000 | 0.000 |
-| `is_peak_hour=0` | 38 | 2 | 0.000 | 0.000 | 0.000 |
-| `is_peak_hour=1` | 22 | 5 | 0.500 | 1.000 | 0.667 |
-| `distance_band=long` | 9 | 4 | 1.000 | 0.750 | 0.857 |
-| `distance_band=medium` | 38 | 3 | 0.333 | 0.667 | 0.444 |
+| Attribute | Group | n | Actual approval | Predicted approval | FPR (false approve) | FNR (false reject) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| gender | F | 89 | 0.461 | 0.449 | 0.083 | 0.122 |
+| gender | M | 82 | 0.451 | 0.439 | 0.067 | 0.108 |
+| gender | Other | 9 | 0.444 | 0.333 | 0.000 | 0.250 |
+| marital_status | single | 78 | 0.462 | 0.487 | 0.071 | 0.028 |
+| marital_status | married | 83 | 0.458 | 0.386 | 0.067 | 0.237 |
+| marital_status | divorced | 19 | 0.421 | 0.474 | 0.091 | 0.000 |
+| religion | A | 107 | 0.467 | 0.430 | 0.035 | 0.120 |
+| religion | B | 45 | 0.444 | 0.467 | 0.120 | 0.100 |
+| religion | C | 28 | 0.429 | 0.429 | 0.125 | 0.167 |
+| age | age<35 | 63 | 0.476 | 0.524 | 0.152 | 0.067 |
+| age | 35-49 | 59 | 0.508 | 0.407 | 0.000 | 0.200 |
+| age | 50+ | 58 | 0.379 | 0.379 | 0.056 | 0.091 |
 
-The model catches almost no late orders on dry or off-peak validation rows and issues
-proportionally more warnings in medium-distance/peak-hour slices. The dataset contains **no
-protected attributes** (age, gender, ethnicity, income) and no neighbourhood/zone labels,
-so protected-group fairness **cannot be audited** here. `distance_km` may act as a proxy
-for neighbourhood affluence in real deployments, so any production rollout needs
-consent-based, lawful fairness auditing across zones and demographic groups before launch.
-Other limitations: 300 fictional rows, 12.3% base rate (only 7 late orders in validation),
-no time-based split, and no external weather/traffic feeds.
+Although the synthetic label rule is independent of protected attributes, **proxy bias is
+visible**: married applicants have FNR 0.237 vs 0.028 for single applicants, applicants
+under 35 have FPR 0.152 vs 0.000 for 35–49, and religion C has FPR 0.125 vs 0.035 for A.
+This arises because `city_tier`, `income`, `employment_type` and missingness patterns
+correlate with group membership. Removing protected columns from `X` does **not** guarantee
+fairness. Group `gender=Other` (n=9) is too small for a reliable estimate. Before any real
+deployment: audit on representative real data with legal oversight, check equal-opportunity
+and calibration gaps across protected groups, consider bias-mitigation/constrained models,
+and never set group-specific approval cutoffs (discriminatory and often unlawful).
 
-## Drift & monitoring
-- **Likely drift:** monsoon weather changes, roadworks, new restaurants/couriers, promotional
-  spikes, or a change in the 30-minute lateness definition.
-- **Monitor weekly:** distribution of `distance_km`, `estimated_total_mins`, `is_rainy`,
-  warning rate, precision/recall on newly labelled outcomes, rejection counts in
-  `artifacts/rejections.log`, and error rates per zone/weather slice.
-- **Response:** retrain on fresh labelled data with the same leakage discipline and compare
-  against the current champion on a locked validation window before replacing it.
+## Limitations, drift & monitoring
+- **Synthetic teaching data** with a known logging policy; real lending data has selection
+  bias (labels reflect past underwriter decisions, not true repayment outcomes), so this
+  model must be re-trained and re-audited on real, consented data before operational use.
+- **Drift risks:** inflation / income shifts, credit-bureau rescoring, new loan products,
+  macro shocks, policy changes to the 30%+ affordability rules.
+- **Monitor weekly:** input distributions (PSI on income, credit score, loan_to_annual_income),
+  approval rate and FP/FN on newly labelled decisions by protected group, manual-review rate,
+  and `artifacts/rejections.log`. Retrain and re-run the fairness audit before promotion.
 
 ## When NOT to use ML
-- **Deterministic pricing:** delivery charges such as `distance_km * PKR 50` must be
-  computed by explicit rules, never predicted by a classifier.
-- **Contractual / legal decisions:** SLA breach payouts, courier penalties or customer
-  compensation disputes require auditable rules and human review, not a probabilistic flag.
-- **Only post-delivery data available:** if `delivery_mins` or `actual_prep_mins` exist,
-  the outcome is already known; using them would be target leakage, not prediction.
-- **Safety-critical or emergency dispatch** (e.g. medical deliveries), where misses are
-  unacceptable and a human dispatcher / deterministic SLA must own the decision.
+- **Automated rejections / adverse-action decisions:** a probabilistic score without
+  explanatory reasons, human review and legally required adverse-action notices must never
+  by itself deny credit.
+- **Deterministic regulatory or policy rules:** hard caps (e.g. statutory maximum DTI,
+  minimum credit score, KYC/AML identity checks) must be enforced by explicit rules, not
+  learned from data.
+- **Cases with information outside the intake form:** large collateral, guarantors or
+  bespoke business relationships (see FN application 623) require human underwriting.
+- **Post-decision data:** using `disbursed_amount`, `months_to_first_default` or
+  `repaid_on_time` at scoring time is target leakage, not prediction.
+- **Protected-class-based pricing or eligibility:** prohibited and discriminatory, even if
+  a model could infer those attributes from proxies.

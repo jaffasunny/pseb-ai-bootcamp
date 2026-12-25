@@ -1,4 +1,4 @@
-"""DeliveryIQ Streamlit UI: live single-row warning + batch CSV scoring.
+"""Track B (Bank Loan Approval) Streamlit UI.
 
 Run from this folder (after train.py):
     streamlit run app.py
@@ -13,15 +13,15 @@ import pandas as pd
 import streamlit as st
 
 from pipeline import DEFAULT_THRESHOLD
-from predict import ARTIFACT_PATH, load_model, score_csv, score_order
+from predict import ARTIFACT_PATH, load_model, score_application, score_csv
 
-REPORT_PATH = Path(__file__).resolve().parent / "artifacts" / "evaluation_report.json"
-
-st.set_page_config(page_title="DeliveryIQ", layout="wide")
-st.title("DeliveryIQ: QuickBite Late-Delivery Warning App")
+st.set_page_config(page_title="LoanIQ", layout="wide")
+st.title("LoanIQ: Bank Loan Approval Decision-Support App")
 st.caption(
-    "Checkout-safe late-risk scoring. Every row is validated with Pydantic before "
-    "the saved joblib Pipeline predicts."
+    "Intake-only approval recommendation. Every row is validated by Pydantic before "
+    "the saved joblib Pipeline predicts; PII, protected attributes and post-decision "
+    "outcomes are never used as features. **Decision support only — never an automated "
+    "credit decision.**"
 )
 
 if not ARTIFACT_PATH.exists():
@@ -37,82 +37,99 @@ def get_model():
 
 model = get_model()
 report = (
-    json.loads(REPORT_PATH.read_text(encoding="utf-8"))
-    if REPORT_PATH.exists() else {}
+    json.loads((Path(__file__).resolve().parent / "artifacts" / "evaluation_report.json").read_text(encoding="utf-8"))
+    if (Path(__file__).resolve().parent / "artifacts" / "evaluation_report.json").exists()
+    else {}
 )
 chosen_cutoff = float(report.get("chosen_cutoff", DEFAULT_THRESHOLD))
 
 threshold = st.slider(
-    "Warning probability cutoff (tuned on validation)",
+    "Approval probability cutoff (tuned on validation)",
     min_value=0.10,
     max_value=0.90,
     value=chosen_cutoff,
     step=0.05,
-    help=f"Validation-tuned cutoff: {chosen_cutoff:.2f}. Changing it trades false alarms (FP) for missed late orders (FN).",
+    help=f"Validation-tuned cutoff: {chosen_cutoff:.2f}. Applications within ±0.05 of the cutoff are flagged for manual review.",
 )
 
-st.subheader("Single-order prediction")
-with st.form("single_order"):
-    c1, c2, c3, c4, c5 = st.columns(5)
+st.subheader("Single-application prediction")
+with st.form("single_application"):
+    c1, c2, c3 = st.columns(3)
     with c1:
-        distance_km = st.number_input("Distance (km)", min_value=0.5, max_value=30.0, value=6.5, step=0.5)
+        monthly_income = st.number_input("Monthly income (PKR)", min_value=1000.0, max_value=2_000_000.0, value=120000.0, step=5000.0)
+        credit_score = st.number_input("Credit score (300–850)", min_value=300.0, max_value=850.0, value=690.0, step=5.0)
+        loan_amount = st.number_input("Loan amount (PKR)", min_value=10000.0, max_value=10_000_000.0, value=800000.0, step=50000.0)
+        existing_monthly_debt = st.number_input("Existing monthly debt (PKR)", min_value=0.0, max_value=500_000.0, value=18000.0, step=1000.0)
     with c2:
-        item_count = st.number_input("Items", min_value=1, max_value=20, value=3, step=1)
+        loan_term_months = st.selectbox("Loan term (months)", [12, 24, 36, 48, 60], index=2)
+        savings_balance = st.number_input("Savings balance (PKR)", min_value=0.0, max_value=20_000_000.0, value=250000.0, step=10000.0)
+        employment_years = st.number_input("Employment years", min_value=0.0, max_value=60.0, value=6.0, step=0.5)
+        employment_type = st.selectbox("Employment type", ["salaried", "self_employed", "business", "unemployed"])
     with c3:
-        estimated_prep_mins = st.number_input("Est. prep (min)", min_value=1.0, max_value=60.0, value=11.0, step=1.0)
-    with c4:
-        is_rainy = st.selectbox("Rainy?", [0, 1], index=1)
-    with c5:
-        is_peak_hour = st.selectbox("Peak hour?", [0, 1], index=1)
-    submitted = st.form_submit_button("Score order", type="primary")
+        loan_purpose = st.selectbox("Loan purpose", ["home", "auto", "education", "business", "personal"])
+        city_tier = st.selectbox("City tier", ["metro", "tier2", "rural"])
+        education_level = st.selectbox("Education level", ["high_school", "bachelor", "master"])
+    submitted = st.form_submit_button("Score application", type="primary")
 
 if submitted:
-    result = score_order(
-        {
-            "distance_km": distance_km,
-            "item_count": int(item_count),
-            "estimated_prep_mins": estimated_prep_mins,
-            "is_rainy": int(is_rainy),
-            "is_peak_hour": int(is_peak_hour),
-        },
-        threshold=threshold,
-        model=model,
-    )
-    label = "WARN: High Late Risk" if result["warn_late"] else "On Time (No Warning)"
-    m1, m2 = st.columns(2)
-    m1.metric("Predicted Late Probability", f"{result['prob_late']:.1%}")
-    m2.metric(f"Decision (cutoff = {threshold:.0%})", label)
-
-    est_total = estimated_prep_mins + 2.0 * distance_km
-    st.caption(
-        f"Checkout-safe derived feature: estimated_total_mins = {estimated_prep_mins:g} "
-        f"+ 2 x {distance_km:g} = {est_total:g} min."
-    )
+    try:
+        result = score_application(
+            {
+                "monthly_income": monthly_income,
+                "credit_score": credit_score,
+                "loan_amount": loan_amount,
+                "loan_term_months": int(loan_term_months),
+                "existing_monthly_debt": existing_monthly_debt,
+                "savings_balance": savings_balance,
+                "employment_years": employment_years,
+                "employment_type": employment_type,
+                "loan_purpose": loan_purpose,
+                "city_tier": city_tier,
+                "education_level": education_level,
+            },
+            threshold=threshold,
+            model=model,
+        )
+        label = "Recommend APPROVE" if result["recommended_approve"] else "Recommend DECLINE"
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Predicted Approval Probability", f"{result['prob_approve']:.1%}")
+        m2.metric(f"Recommendation (cutoff = {threshold:.0%})", label)
+        m3.metric(
+            "Manual Review?",
+            "YES — near cutoff" if result["manual_review"] else "No",
+        )
+        if result["manual_review"]:
+            st.info("This application is within ±0.05 of the cutoff: send to a human underwriter.")
+    except Exception as err:
+        st.error(f"Input rejected before prediction: {err}")
 
 st.divider()
 st.subheader("Batch CSV upload")
 st.caption(
-    "Upload a CSV with columns: distance_km, item_count, estimated_prep_mins, "
-    "is_rainy, is_peak_hour. Invalid rows are rejected before prediction and logged "
-    "to `artifacts/rejections.log`."
+    "Upload a CSV with intake columns: monthly_income, credit_score, loan_amount, "
+    "loan_term_months, existing_monthly_debt, savings_balance, employment_years, "
+    "employment_type, loan_purpose, city_tier, education_level. Blank imputable cells "
+    "are allowed; out-of-range values, negatives, NaN/Inf and PII/protected/leakage "
+    "columns are rejected before prediction and logged to `artifacts/rejections.log`."
 )
-uploaded = st.file_uploader("Choose orders CSV", type=["csv"])
+uploaded = st.file_uploader("Choose applications CSV", type=["csv"])
 if uploaded is not None:
     try:
         batch = score_csv(uploaded, threshold=threshold, model=model)
         st.dataframe(batch, width="stretch")
         ok_n = int((batch["status"] == "OK").sum())
         rejected_n = len(batch) - ok_n
-        b1, b2, b3 = st.columns(3)
+        b1, b2, b3, b4 = st.columns(4)
         b1.metric("Rows scored", ok_n)
         b2.metric("Rows rejected", rejected_n)
-        b3.metric("Late warnings", int(batch["warn_late"].sum()))
+        b3.metric("Recommended approvals", int(batch["recommended_approve"].sum()))
+        b4.metric("Manual review flags", int(batch["manual_review"].sum()))
         if rejected_n:
             st.warning(f"{rejected_n} row(s) failed input validation and were NOT scored.")
         st.download_button(
             "Download batch results CSV",
             data=batch.to_csv(index=False).encode("utf-8"),
-            file_name="deliveryiq_batch_results.csv",
+            file_name="loan_batch_results.csv",
             mime="text/csv",
         )
     except ValueError as err:
@@ -120,13 +137,15 @@ if uploaded is not None:
 
 st.divider()
 if report:
-    with st.expander("Validation summary & cutoff trade-off"):
+    with st.expander("Validation summary, cutoff trade-off & fairness audit"):
         st.write(f"**Winning model:** {report['winner']} (cutoff = {report['chosen_cutoff']:.2f})")
         st.dataframe(pd.DataFrame(report["scoreboard"]), width="stretch")
         st.write("**Validation metrics at chosen cutoff:**", report["validation_metrics"])
         st.write("**Sealed test metrics (scored once):**", report["sealed_test_metrics"])
         sweep = pd.DataFrame(report["cutoff_sweep"])
         st.bar_chart(sweep.set_index("cutoff")[["precision", "recall", "f1"]])
+        st.write("**Protected-attribute fairness audit (validation only, never model inputs):**")
+        st.dataframe(pd.DataFrame(report["fairness_audit"]), width="stretch")
 
 model_card_path = Path(__file__).resolve().parent / "MODEL_CARD.md"
 with st.expander("View Model Card"):
