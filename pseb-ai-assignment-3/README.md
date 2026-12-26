@@ -1,9 +1,9 @@
-# LoanIQ — Track B: Bank Loan Approval End-to-End Tabular ML App
+# Track B (Challenge): LoanIQ — Bank Loan Approval End-to-End Tabular ML App
 
 A leakage-safe, reproducible binary classifier for **intake-stage loan approval decision
 support**, built from scratch on a fresh synthetic Bank Loan Approval dataset.
 
-> Track B implementation in this folder; `08_deliveryiq_starter/` (Track A reference) is untouched.
+> Track B implementation in this folder (built from scratch; the Track A starter reference has been removed).
 
 ## Problem framing & leakage check
 
@@ -49,8 +49,8 @@ All scripts use `random_state=42`, so results are reproducible.
 | `data/make_dataset.py` | Reproducible generator for the synthetic 900-row teaching dataset (`seed=42`); writes `loan_applications.csv` and `new_applications.csv`. Fabricated PII only. |
 | `pipeline.py` | `SAFE_FEATURES`, `REJECTED_COLUMNS`, `add_domain_features()`, `build_pipeline()` (`SimpleImputer` + `StandardScaler` numeric, `SimpleImputer` + `OneHotEncoder` categorical, inside `ColumnTransformer` + `Pipeline`). |
 | `train.py` | Stratified 60/20/20 split **before any fit**, Dummy baseline + 4 candidates (incl. `GridSearchCV`), validation scoreboard, cutoff sweep, confusion matrix, 2 concrete FP/FN mistakes, protected-group fairness audit, one-time sealed test, `joblib.dump`. |
-| `predict.py` | Pydantic `ApplicationInput` schema (ranges, NaN/Inf blocked, PII/protected/leakage forbidden, debt<=income check), `joblib.load`, `score_application()`, `score_csv()` with rejection logging to `artifacts/rejections.log` and a near-cutoff manual-review flag. |
-| `app.py` | Streamlit single-application form, cutoff slider, batch CSV upload with downloadable results, validation/fairness charts, Model Card. |
+| `predict.py` | Pydantic `ApplicationInput` schema (ranges, NaN/Inf blocked, PII/protected/leakage forbidden, debt<=income check), `joblib.load`, `score_application()`, `score_csv()` with optional `on_progress` callback and rejection logging to `artifacts/rejections.log`, plus a near-cutoff manual-review flag. |
+| `app.py` | Streamlit single-application form with button-level loading indicator (`⏳ Scoring application...` + spinner), cutoff slider, batch CSV upload with spinner + row-level progress loader and downloadable results, validation/fairness charts, Model Card. |
 | `MODEL_CARD.md` | Intended use, dataset, metrics, cutoff/model choice, fairness audit, drift monitoring, when NOT to use ML. |
 | `tests/test_loan_approval.py` | Automated checks for leakage, split discipline, fresh reload and invalid-input rejection. |
 

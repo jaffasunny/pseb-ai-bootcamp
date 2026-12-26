@@ -15,13 +15,14 @@ import streamlit as st
 from pipeline import DEFAULT_THRESHOLD
 from predict import ARTIFACT_PATH, load_model, score_application, score_csv
 
-st.set_page_config(page_title="LoanIQ", layout="wide")
-st.title("LoanIQ: Bank Loan Approval Decision-Support App")
+st.set_page_config(page_title="LoanIQ | Track B (Challenge) — Bank Loan Approval", layout="wide")
+st.title("Track B (Challenge): LoanIQ — Bank Loan Approval Decision-Support App")
 st.caption(
-    "Intake-only approval recommendation. Every row is validated by Pydantic before "
-    "the saved joblib Pipeline predicts; PII, protected attributes and post-decision "
-    "outcomes are never used as features. **Decision support only — never an automated "
-    "credit decision.**"
+    "**Track B (Challenge):** fresh Bank Loan Approval dataset and pipeline built from scratch "
+    "(no DeliveryIQ starter). Intake-only approval recommendation. Every row is validated by "
+    "Pydantic before the saved joblib Pipeline predicts; PII, protected attributes and "
+    "post-decision outcomes are never used as features. **Decision support only — never an "
+    "automated credit decision.**"
 )
 
 if not ARTIFACT_PATH.exists():
@@ -52,6 +53,15 @@ threshold = st.slider(
     help=f"Validation-tuned cutoff: {chosen_cutoff:.2f}. Applications within ±0.05 of the cutoff are flagged for manual review.",
 )
 
+# Session state drives the button-level loading indicator:
+# click -> show disabled "⏳ Scoring..." button + spinner -> rerun -> score -> rerun -> show result.
+if "scoring" not in st.session_state:
+    st.session_state.scoring = False
+if "single_result" not in st.session_state:
+    st.session_state.single_result = None
+if "single_error" not in st.session_state:
+    st.session_state.single_error = None
+
 st.subheader("Single-application prediction")
 with st.form("single_application"):
     c1, c2, c3 = st.columns(3)
@@ -69,39 +79,57 @@ with st.form("single_application"):
         loan_purpose = st.selectbox("Loan purpose", ["home", "auto", "education", "business", "personal"])
         city_tier = st.selectbox("City tier", ["metro", "tier2", "rural"])
         education_level = st.selectbox("Education level", ["high_school", "bachelor", "master"])
-    submitted = st.form_submit_button("Score application", type="primary")
+    submitted = st.form_submit_button(
+        "⏳ Scoring application..." if st.session_state.scoring else "Score application",
+        type="primary",
+        disabled=st.session_state.scoring,
+    )
 
 if submitted:
-    try:
-        result = score_application(
-            {
-                "monthly_income": monthly_income,
-                "credit_score": credit_score,
-                "loan_amount": loan_amount,
-                "loan_term_months": int(loan_term_months),
-                "existing_monthly_debt": existing_monthly_debt,
-                "savings_balance": savings_balance,
-                "employment_years": employment_years,
-                "employment_type": employment_type,
-                "loan_purpose": loan_purpose,
-                "city_tier": city_tier,
-                "education_level": education_level,
-            },
-            threshold=threshold,
-            model=model,
-        )
-        label = "Recommend APPROVE" if result["recommended_approve"] else "Recommend DECLINE"
-        m1, m2, m3 = st.columns(3)
-        m1.metric("Predicted Approval Probability", f"{result['prob_approve']:.1%}")
-        m2.metric(f"Recommendation (cutoff = {threshold:.0%})", label)
-        m3.metric(
-            "Manual Review?",
-            "YES — near cutoff" if result["manual_review"] else "No",
-        )
-        if result["manual_review"]:
-            st.info("This application is within ±0.05 of the cutoff: send to a human underwriter.")
-    except Exception as err:
-        st.error(f"Input rejected before prediction: {err}")
+    st.session_state.scoring = True
+    st.session_state.single_result = None
+    st.session_state.single_error = None
+    st.rerun()
+
+if st.session_state.scoring:
+    with st.spinner("Scoring application... Please wait."):
+        try:
+            st.session_state.single_result = score_application(
+                {
+                    "monthly_income": monthly_income,
+                    "credit_score": credit_score,
+                    "loan_amount": loan_amount,
+                    "loan_term_months": int(loan_term_months),
+                    "existing_monthly_debt": existing_monthly_debt,
+                    "savings_balance": savings_balance,
+                    "employment_years": employment_years,
+                    "employment_type": employment_type,
+                    "loan_purpose": loan_purpose,
+                    "city_tier": city_tier,
+                    "education_level": education_level,
+                },
+                threshold=threshold,
+                model=model,
+            )
+        except Exception as err:
+            st.session_state.single_error = str(err)
+    st.session_state.scoring = False
+    st.rerun()
+
+result = st.session_state.single_result
+if result is not None:
+    label = "Recommend APPROVE" if result["recommended_approve"] else "Recommend DECLINE"
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Predicted Approval Probability", f"{result['prob_approve']:.1%}")
+    m2.metric(f"Recommendation (cutoff = {threshold:.0%})", label)
+    m3.metric(
+        "Manual Review?",
+        "YES — near cutoff" if result["manual_review"] else "No",
+    )
+    if result["manual_review"]:
+        st.info("This application is within ±0.05 of the cutoff: send to a human underwriter.")
+if st.session_state.single_error:
+    st.error(f"Input rejected before prediction: {st.session_state.single_error}")
 
 st.divider()
 st.subheader("Batch CSV upload")
@@ -115,7 +143,17 @@ st.caption(
 uploaded = st.file_uploader("Choose applications CSV", type=["csv"])
 if uploaded is not None:
     try:
-        batch = score_csv(uploaded, threshold=threshold, model=model)
+        with st.spinner("Scoring uploaded applications... Please wait."):
+            progress = st.progress(0, text="Preparing batch scoring...")
+            def _update_progress(done: int, total: int) -> None:
+                progress.progress(done / total, text=f"Scoring {done} of {total} applications...")
+            try:
+                batch = score_csv(
+                    uploaded, threshold=threshold, model=model, on_progress=_update_progress
+                )
+            finally:
+                progress.empty()
+        st.toast(f"Finished scoring {len(batch)} row(s).", icon="✅")
         st.dataframe(batch, width="stretch")
         ok_n = int((batch["status"] == "OK").sum())
         rejected_n = len(batch) - ok_n

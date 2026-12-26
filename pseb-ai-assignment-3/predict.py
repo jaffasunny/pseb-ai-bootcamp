@@ -95,8 +95,13 @@ def score_csv(
     csv_path: Path | str,
     threshold: float = DEFAULT_THRESHOLD,
     model=None,
+    on_progress=None,
 ) -> pd.DataFrame:
-    """Batch-score a CSV, rejecting invalid rows cleanly and logging them for ops."""
+    """Batch-score a CSV, rejecting invalid rows cleanly and logging them for ops.
+
+    ``on_progress(done, total)`` is an optional callback invoked after each row so
+    UIs such as Streamlit can display a live progress bar during uploads.
+    """
     pipe = model if model is not None else load_model()
     df = pd.read_csv(csv_path)
     missing = [col for col in SAFE_FEATURES if col not in df.columns]
@@ -107,8 +112,9 @@ def score_csv(
     if ignored:
         print(f"Ignoring non-feature columns in CSV (PII/protected/leakage): {', '.join(ignored)}")
 
+    total = len(df)
     results = []
-    for idx, row in df[SAFE_FEATURES].iterrows():
+    for done, (idx, row) in enumerate(df[SAFE_FEATURES].iterrows(), start=1):
         # pandas reads blank CSV cells as NaN; Pydantic treats None as imputable, NaN as invalid.
         payload = {k: (None if pd.isna(v) else v) for k, v in row.to_dict().items()}
         try:
@@ -124,6 +130,8 @@ def score_csv(
                 "manual_review": False,
                 "status": f"REJECTED: {reason}",
             })
+        if on_progress is not None:
+            on_progress(done, total)
     return pd.DataFrame(results)
 
 

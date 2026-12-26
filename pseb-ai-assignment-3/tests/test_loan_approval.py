@@ -103,12 +103,17 @@ def test_batch_csv_rejects_invalid_rows_and_imputes_blanks(tmp_path):
     pd.DataFrame(rows).to_csv(batch_path, index=False)
 
     pipe = joblib.load(train.ARTIFACT_PATH)
-    results = predict.score_csv(batch_path, model=pipe)
+    progress_updates = []
+    results = predict.score_csv(
+        batch_path, model=pipe,
+        on_progress=lambda done, total: progress_updates.append((done, total)),
+    )
     assert len(results) == 3
     assert results.loc[0, "status"] == "OK"
     assert results.loc[1, "status"] == "OK"
     assert str(results.loc[2, "status"]).startswith("REJECTED:")
     assert pd.isna(results.loc[2, "prob_approve"])
+    assert progress_updates == [(1, 3), (2, 3), (3, 3)]
 
 
 def test_domain_features_are_deterministic():

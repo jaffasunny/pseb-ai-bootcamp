@@ -1,4 +1,4 @@
-# Model Card: LoanIQ Bank Loan Approval Assistant v1 (Track B)
+# Model Card: LoanIQ Bank Loan Approval Assistant v1 — Track B (Challenge)
 
 ## Intended use & prediction moment
 Provide an **intake-stage decision-support probability** that an application should be
